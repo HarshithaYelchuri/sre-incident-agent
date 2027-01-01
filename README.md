@@ -19,11 +19,14 @@ python -m sre_agent.main
 
 The development server binds to `127.0.0.1:8000`. Keep it local; private AWS networking and ingress are later deployment work.
 
-Run the test suite:
+Run the lint check and test suite:
 
 ```powershell
+ruff check src tests
 python -m pytest
 ```
+
+GitHub Actions runs these checks, and the Slack assistant's own, on every pull request and on pushes to `main`.
 
 ## Send a test alert
 

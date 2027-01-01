@@ -82,7 +82,7 @@ Decisions are marked **Confirmed** when selected by the user, **Implemented** wh
 - **Decision:** Use Python 3.11+ and FastAPI for the webhook/API service.
 - **Alternatives considered:** Node.js/TypeScript, Go, a framework-specific agent runtime.
 - **Why this trade-off:** Python has a mature ecosystem for AWS, AI, MCP, and observability, while FastAPI provides request validation and OpenAPI with a small footprint.
-- **Consequences:** Pin dependency ranges in `pyproject.toml`; add a lockfile and CI checks before deployment.
+- **Consequences:** Pin dependency ranges in `pyproject.toml`; CI runs lint and tests on every pull request; add a lockfile before deployment.
 
 ## DEC-011 - Bind local development to loopback
 

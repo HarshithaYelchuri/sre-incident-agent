@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from .config import Settings
 from .ingestion import AlertIngestionService
 from .repository import SQLiteIncidentRepository
-from .schemas import AlertmanagerWebhook, AcceptedAlert, IngestResponse
+from .schemas import AcceptedAlert, AlertmanagerWebhook, IngestResponse
 
 
 def create_app(

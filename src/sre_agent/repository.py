@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
-from typing import Any, Iterator
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from .schemas import Alert
 
@@ -197,7 +198,7 @@ class SQLiteIncidentRepository:
                 SET published_at = ?, next_attempt_at = NULL
                 WHERE id = ? AND published_at IS NULL
                 """,
-                (published_at.astimezone(timezone.utc).isoformat(), outbox_id),
+                (published_at.astimezone(UTC).isoformat(), outbox_id),
             )
             if result.rowcount != 1:
                 raise RuntimeError(f"Pending outbox event {outbox_id} was not found")
@@ -213,7 +214,7 @@ class SQLiteIncidentRepository:
                 WHERE id = ? AND published_at IS NULL
                 """,
                 (
-                    next_attempt_at.astimezone(timezone.utc).isoformat(),
+                    next_attempt_at.astimezone(UTC).isoformat(),
                     outbox_id,
                 ),
             )
@@ -239,7 +240,7 @@ class SQLiteIncidentRepository:
     def ingest_alerts(
         self, alerts: list[NormalizedAlert], received_at: datetime
     ) -> list[AlertReceipt]:
-        received = received_at.astimezone(timezone.utc).isoformat()
+        received = received_at.astimezone(UTC).isoformat()
         receipts: list[AlertReceipt] = []
         with self._connection() as connection:
             # Take the write lock before reading so concurrent webhooks cannot both
@@ -402,7 +403,7 @@ class SQLiteIncidentRepository:
 
     @staticmethod
     def _timestamp(value: datetime) -> str:
-        return value.astimezone(timezone.utc).isoformat()
+        return value.astimezone(UTC).isoformat()
 
     @staticmethod
     def _find_or_create_incident(
