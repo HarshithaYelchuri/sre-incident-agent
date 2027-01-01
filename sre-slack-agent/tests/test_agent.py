@@ -295,3 +295,19 @@ def test_does_not_append_instruction_with_curly_apostrophe_to_next_update():
         "Current action: investigation underway\n"
         "Next update: TBD"
     )
+
+
+def test_keeps_negations_and_requests_that_are_part_of_field_values():
+    result = _format_incident_update(
+        "Impact: customers do not see their orders. "
+        "Current action: rolling back, please hold deploys. Do not restart pods. "
+        "Next update: 15:00. Please do not page the database team."
+    )
+
+    assert result == (
+        "Incident Update\n"
+        "Summary: TBD\n"
+        "Impact: customers do not see their orders\n"
+        "Current action: rolling back, please hold deploys. Do not restart pods\n"
+        "Next update: 15:00. Please do not page the database team"
+    )
