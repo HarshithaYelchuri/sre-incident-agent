@@ -187,3 +187,35 @@ def test_simultaneous_alerts_in_one_group_share_an_incident(tmp_path):
     assert statuses == [202] * len(fingerprints)
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+
+
+def test_late_repeat_of_a_firing_alert_does_not_reopen_a_resolved_incident(tmp_path):
+    client, database = create_client(tmp_path)
+    fired = post_alerts(client, [alert("firing", "abc123", "pod-1")])
+    post_alerts(client, [alert("resolved", "abc123", "pod-1")], status="resolved")
+
+    late = post_alerts(client, [alert("firing", "abc123", "pod-1")])
+
+    assert late.json()["alerts"][0]["duplicate"] is True
+    assert (
+        late.json()["alerts"][0]["incident_id"]
+        == fired.json()["alerts"][0]["incident_id"]
+    )
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT state FROM incidents").fetchall() == [("resolved",)]
+        assert connection.execute("SELECT status FROM alerts").fetchall() == [("resolved",)]
+
+
+def test_alert_that_fires_again_after_resolving_opens_a_new_incident(tmp_path):
+    client, database = create_client(tmp_path)
+    post_alerts(client, [alert("firing", "abc123", "pod-1")])
+    post_alerts(client, [alert("resolved", "abc123", "pod-1")], status="resolved")
+    refired = alert("firing", "abc123", "pod-1")
+    refired["startsAt"] = "2026-12-18T11:00:00Z"
+
+    response = post_alerts(client, [refired])
+
+    assert response.json()["alerts"][0]["duplicate"] is False
+    with sqlite3.connect(database) as connection:
+        states = connection.execute("SELECT state FROM incidents ORDER BY state").fetchall()
+    assert states == [("open",), ("resolved",)]

@@ -81,7 +81,7 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 6. `SQLiteIncidentRepository.ingest_alerts()` in `repository.py` opens one database transaction for the full webhook and takes the write lock before reading, so simultaneous webhooks for one group share an incident.
 7. For each alert, the repository finds the active incident for that grouping key or creates a new incident episode. A resolved notification without a known prior firing is still recorded as a resolved incident rather than discarded.
 8. The alert row is inserted or updated by fingerprint. Incident state is derived from all alert rows mapped to that incident: it remains open while at least one is firing.
-9. The repository derives a lifecycle idempotency key from fingerprint, per-alert status, `startsAt`, and `endsAt`. A repeated key returns the existing incident receipt without adding another timeline or outbox row.
+9. The repository derives a lifecycle idempotency key from fingerprint, per-alert status, `startsAt`, and `endsAt`. This check runs first: a repeated key returns the existing incident receipt without changing incident or alert state, so a late repeat cannot reopen a resolved incident.
 10. For a new lifecycle event, the repository inserts a timeline event and a JSON outbox payload. Both commits atomically with the incident/alert updates.
 11. The repository returns alert receipts. `app.py` serializes them into the `202` response.
 12. If database work fails, the transaction rolls back and the request does not return a success response.

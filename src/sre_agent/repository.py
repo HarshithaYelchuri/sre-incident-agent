@@ -207,6 +207,22 @@ class SQLiteIncidentRepository:
             connection.execute("BEGIN IMMEDIATE")
             for item in alerts:
                 alert = item.alert
+                event_key = self._event_key(alert)
+                recorded_event = connection.execute(
+                    "SELECT incident_id FROM timeline_events WHERE event_key = ?",
+                    (event_key,),
+                ).fetchone()
+                if recorded_event is not None:
+                    receipts.append(
+                        AlertReceipt(
+                            fingerprint=alert.fingerprint,
+                            incident_id=recorded_event["incident_id"],
+                            status=alert.status,
+                            duplicate=True,
+                        )
+                    )
+                    continue
+
                 incident_id = self._find_or_create_incident(connection, item, received)
                 connection.execute(
                     """
@@ -259,65 +275,57 @@ class SQLiteIncidentRepository:
                     (state, resolved_at, received, incident_id),
                 )
 
-                event_key = self._event_key(alert)
-                existing_event = connection.execute(
-                    "SELECT id FROM timeline_events WHERE event_key = ?", (event_key,)
-                ).fetchone()
-                duplicate = existing_event is not None
-                if duplicate:
-                    event_id = existing_event["id"]
-                else:
-                    event_id = str(uuid.uuid4())
-                    connection.execute(
-                        """
-                        INSERT INTO timeline_events (
-                            id, event_key, incident_id, fingerprint, status, received_at, summary
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            event_id,
-                            event_key,
-                            incident_id,
-                            alert.fingerprint,
-                            alert.status,
-                            received,
-                            item.summary,
-                        ),
-                    )
-                    payload: dict[str, Any] = {
-                        "event_id": event_id,
-                        "incident_id": incident_id,
-                        "fingerprint": alert.fingerprint,
-                        "status": alert.status,
-                        "service": item.service,
-                        "environment": item.environment,
-                        "alertname": item.alertname,
-                        "severity": item.severity,
-                        "starts_at": self._timestamp(alert.starts_at),
-                        "ends_at": self._timestamp(alert.ends_at) if alert.ends_at else None,
-                        "summary": item.summary,
-                        "received_at": received,
-                    }
-                    connection.execute(
-                        """
-                        INSERT INTO outbox (id, event_id, incident_id, payload, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            event_id,
-                            incident_id,
-                            json.dumps(payload, separators=(",", ":"), sort_keys=True),
-                            received,
-                        ),
-                    )
+                event_id = str(uuid.uuid4())
+                connection.execute(
+                    """
+                    INSERT INTO timeline_events (
+                        id, event_key, incident_id, fingerprint, status, received_at, summary
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        event_key,
+                        incident_id,
+                        alert.fingerprint,
+                        alert.status,
+                        received,
+                        item.summary,
+                    ),
+                )
+                payload: dict[str, Any] = {
+                    "event_id": event_id,
+                    "incident_id": incident_id,
+                    "fingerprint": alert.fingerprint,
+                    "status": alert.status,
+                    "service": item.service,
+                    "environment": item.environment,
+                    "alertname": item.alertname,
+                    "severity": item.severity,
+                    "starts_at": self._timestamp(alert.starts_at),
+                    "ends_at": self._timestamp(alert.ends_at) if alert.ends_at else None,
+                    "summary": item.summary,
+                    "received_at": received,
+                }
+                connection.execute(
+                    """
+                    INSERT INTO outbox (id, event_id, incident_id, payload, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        event_id,
+                        incident_id,
+                        json.dumps(payload, separators=(",", ":"), sort_keys=True),
+                        received,
+                    ),
+                )
 
                 receipts.append(
                     AlertReceipt(
                         fingerprint=alert.fingerprint,
                         incident_id=incident_id,
                         status=alert.status,
-                        duplicate=duplicate,
+                        duplicate=False,
                     )
                 )
         return receipts
