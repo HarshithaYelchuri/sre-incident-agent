@@ -1,6 +1,6 @@
 # SRE Incident Agent - Code Flow
 
-This file distinguishes implemented behavior from the planned AWS deployment. The local application handles authenticated Alertmanager intake, stores incident state, timeline, and outbox entries in SQLite, and uses a separate worker to deliver pending notifications to Slack.
+This file distinguishes implemented behavior from the planned AWS deployment. The local application handles authenticated Alertmanager intake, stores incident state, timeline, and outbox entries in SQLite, and uses a separate worker to deliver pending notifications to Slack and to investigate new incidents.
 
 ## 1. Input and output contract
 
@@ -25,7 +25,7 @@ The transaction persists:
 2. An append-only timeline event for a new alert lifecycle event.
 3. A corresponding outbox message in the same database transaction.
 
-The outbox worker posts firing/resolved notifications to one configured Slack channel. The API has no Jira, Kubernetes, MCP, RAG, or model output. A separate Slack/Ollama conversation prototype exists under `sre-slack-agent/`; it is not connected to webhook alerts, tickets, or production telemetry.
+The outbox worker posts firing/resolved notifications to one configured Slack channel. It also replies to the first alert of each incident with an investigation report. The API process itself has no Kubernetes, Jira, MCP, or model access. A separate Slack/Ollama conversation prototype exists under `sre-slack-agent/`; it is not connected to webhook alerts, tickets, or production telemetry.
 
 ## 2. Current source tree
 
@@ -36,14 +36,24 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 |   |-- app.py
 |   |-- config.py
 |   |-- ingestion.py
+|   |-- investigator.py
+|   |-- kubernetes_evidence.py
 |   |-- main.py
 |   |-- outbox_worker.py
 |   |-- repository.py
+|   |-- root_cause.py
+|   |-- runbooks.py
 |   |-- schemas.py
 |   `-- slack_publisher.py
 |-- tests/
 |   |-- test_alertmanager_api.py
-|   `-- test_outbox_worker.py
+|   |-- test_investigation.py
+|   |-- test_kubernetes_evidence.py
+|   |-- test_outbox_worker.py
+|   |-- test_root_cause.py
+|   `-- test_runbooks.py
+|-- runbooks/
+|-- demo/
 |-- sre-slack-agent/
 |   |-- agent/
 |   |-- listeners/
@@ -88,6 +98,15 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 13. The separate worker reads the committed outbox row and formats a plain-text alert summary. `slack_publisher.py` posts it to the configured channel with `mrkdwn` disabled to avoid interpreting alert content as Slack formatting.
 14. On a successful Slack API response (`ok: true`), the worker marks the row published. On delivery errors it records retry timing and moves on to other alerts. Later events for the same alert wait for the failed one, so its firing/resolved notifications remain ordered.
 
+### Investigation
+
+1. The webhook transaction also adds one `investigations` row per incident, when its first firing alert is stored.
+2. A second loop in the worker picks the oldest row whose alert is already in Slack. It runs beside alert delivery, so a slow model never delays an alert.
+3. `kubernetes_evidence.py` reads pods, ReplicaSets, warning events and recent logs with `kubectl get` and `kubectl logs`, using only the configured context. The `namespace` label is validated before it reaches the command line, and common secret formats are redacted.
+4. `runbooks.py` picks the runbook that names the alert; otherwise the one sharing the most distinctive keywords with the alert and evidence, with at least two in common.
+5. `root_cause.py` asks the local model for a cause with numbered evidence. Code, not the model, decides whether the evidence shows a failure: without one the model is not asked. A draft that cites no failure is dropped.
+6. The report is saved, then posted as a reply in the alert's thread. A Slack failure retries the saved report without running the model again.
+
 ## 5. Separate Slack assistant execution flow
 
 This prototype is a different process and is not triggered by the Alertmanager API:
@@ -121,8 +140,8 @@ The current SQLite repository is for single-process local development only. It i
 1. Add repository contracts/migrations for PostgreSQL and verify equivalent incident/idempotency behavior.
 2. Move the local SQLite outbox to SQS FIFO with a dead-letter queue and durable bounded retries.
 3. Add idempotent incident-channel and Jira adapters with service ownership configuration.
-4. Add approved runbook indexing/retrieval, then the private read-only observability MCP service.
-5. Add evidence-grounded RCA drafts, marked for human review.
+4. Move the local runbook lookup and read-only Kubernetes evidence behind the private observability MCP service, with namespace-scoped RBAC.
+5. Measure draft-cause quality on a set of recorded incidents before relying on it.
 6. Provision private AWS networking, EKS, RDS, SQS, S3, workload identities, secrets, and controlled egress with Terraform.
 7. Add OpenTelemetry traces/metrics/log redaction, CI/CD, security checks, and end-to-end failure tests.
 

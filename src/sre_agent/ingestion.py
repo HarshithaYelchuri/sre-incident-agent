@@ -44,5 +44,7 @@ class AlertIngestionService:
             alertname=alertname,
             severity=severity,
             summary=summary,
+            namespace=labels.get("namespace"),
+            pod=labels.get("pod"),
         )
 

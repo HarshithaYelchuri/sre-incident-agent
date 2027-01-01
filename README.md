@@ -1,8 +1,8 @@
 # SRE Incident Agent
 
-The project is being built as a production-oriented SRE incident coordinator for AWS/EKS. The local prototype accepts authenticated Prometheus Alertmanager webhooks, records incident state and a timeline, and uses a separate outbox worker to deliver alerts to a configured Slack channel.
+The project is being built as a production-oriented SRE incident coordinator for AWS/EKS. The local prototype accepts authenticated Prometheus Alertmanager webhooks, records incident state and a timeline, and uses a separate worker to deliver alerts to a configured Slack channel. For each new incident the worker also investigates: it reads Kubernetes, finds the matching runbook, and replies in the alert's Slack thread with a draft cause for a human to review.
 
-> **Current stage:** local Alertmanager-to-Slack alert delivery is implemented. The worker posts firing and resolved notifications to one configured Slack channel using the Slack Web API. It does not create incident channels or Jira tickets, call an LLM for incoming alerts, query Kubernetes, or deploy to AWS. A separate [Slack/Ollama assistant](sre-slack-agent/README.md) can chat and draft text, but is not part of this alert path. Do not expose the local prototype to the public internet.
+> **Current stage:** local alert delivery and investigation are implemented. Alerts go to one configured Slack channel. Kubernetes access is read-only (`kubectl get` and `kubectl logs`), and the draft cause comes from a local Ollama model. It does not create incident channels or Jira tickets, change anything in a cluster, or deploy to AWS. A separate [Slack/Ollama assistant](sre-slack-agent/README.md) can chat and draft text, but is not part of this alert path. Do not expose the local prototype to the public internet.
 
 ## Run locally
 
@@ -91,6 +91,32 @@ The API persists each new alert lifecycle event in the same SQLite database as t
 
 The app already has the `chat:write` bot scope. The bot must be a member of the destination channel. The worker retries delivery with backoff and honors Slack's `Retry-After` header when rate limited. It is an at-least-once local prototype: if the worker stops after Slack accepts a message but before it records delivery, that event could be posted again after restart. Run only one worker per SQLite database.
 
+## Investigate incidents
+
+The worker investigates each new incident once and replies in the thread of its first alert. Every part is optional: a missing part is named in the report instead of failing it.
+
+| Part | Turn it on with | Without it |
+|---|---|---|
+| Runbook | Markdown files in `runbooks/` | The report says none matches |
+| Kubernetes evidence | `SRE_AGENT_KUBE_CONTEXT`, `kubectl`, and a `namespace` label on the alert | The report says why it is missing |
+| Draft cause | `OLLAMA_MODEL`, with Ollama running | The report has evidence and runbook only |
+
+Pods are matched by the alert's `pod` label, or by an `app` or `app.kubernetes.io/name` label equal to the alert's `service`. Common secret formats are redacted from evidence before it reaches the model or Slack, but redaction cannot catch every format, so use a channel where pod logs may be shared.
+
+To try it on a local cluster with a service that really fails:
+
+```powershell
+kind create cluster --name sre-agent-demo
+kubectl --context kind-sre-agent-demo apply -f demo/broken-payments.yaml
+$env:SRE_AGENT_KUBE_CONTEXT = "kind-sre-agent-demo"
+$env:OLLAMA_MODEL = "llama3.2"
+python -m sre_agent.outbox_worker
+```
+
+Then send the test alert above with `alertname = "KubePodCrashLooping"`, an added label `namespace = "shop"`, and a new `fingerprint` and `startsAt`. Remove the cluster with `kind delete cluster --name sre-agent-demo`.
+
+A runbook needs a `# Title` and numbered steps. `Alerts:` lists the alert names it covers; `Keywords:` is used when no runbook names the alert.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -111,6 +137,12 @@ Interactive API docs are available at `/docs` while the local server is running.
 | `SRE_AGENT_PORT` | No | `8000` | Local server port |
 | `SLACK_BOT_TOKEN` | Yes for worker | unset | Slack bot token with `chat:write`; read by the outbox worker only |
 | `SLACK_ALERT_CHANNEL_ID` | Yes for worker | unset | Channel ID where alert notifications are posted |
+| `SRE_AGENT_RUNBOOK_DIR` | No | `./runbooks` | Folder of Markdown runbooks |
+| `SRE_AGENT_KUBE_CONTEXT` | No | unset | kubectl context to read evidence from; never falls back to the current context |
+| `OLLAMA_MODEL` | No | unset | Local model for the draft cause, for example `llama3.2` |
+| `OLLAMA_BASE_URL` | No | `http://127.0.0.1:11434` | Ollama address |
+
+Both processes also read these from a `.env` file in the folder they are started from. Variables already set in the shell win.
 
 Keep credentials out of source control. `.env.example` contains placeholders only.
 
@@ -120,4 +152,4 @@ Keep credentials out of source control. `.env.example` contains placeholders onl
 - [Decision log](decisions.md)
 - [Execution flow](flow.md)
 
-The documented target is AWS with EKS, private networking, distinct workload identities, incident-channel and Jira workflows, read-only diagnostics, RAG over approved runbooks, and observable workflows. Apart from basic Slack alert notifications, these capabilities remain planned. See the [Slack assistant README](sre-slack-agent/README.md) for its separate local Ollama setup and limitations.
+The documented target is AWS with EKS, private networking, distinct workload identities, incident-channel and Jira workflows, read-only diagnostics, RAG over approved runbooks, and observable workflows. Slack alert notifications, read-only diagnostics, runbook lookup and draft causes work locally; the rest remains planned. See the [Slack assistant README](sre-slack-agent/README.md) for its separate local Ollama setup and limitations.
