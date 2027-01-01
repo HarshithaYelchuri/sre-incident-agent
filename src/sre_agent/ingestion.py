@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
 import hashlib
+from datetime import UTC, datetime
 
 from .repository import AlertReceipt, NormalizedAlert, SQLiteIncidentRepository
 from .schemas import Alert, AlertmanagerWebhook
@@ -10,7 +10,7 @@ class AlertIngestionService:
         self.repository = repository
 
     def ingest(self, payload: AlertmanagerWebhook) -> list[AlertReceipt]:
-        received_at = datetime.now(timezone.utc)
+        received_at = datetime.now(UTC)
         normalized = [
             self._normalize(alert, payload.group_key)
             for alert in payload.alerts
