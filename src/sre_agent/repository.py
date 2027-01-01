@@ -202,6 +202,9 @@ class SQLiteIncidentRepository:
         received = received_at.astimezone(timezone.utc).isoformat()
         receipts: list[AlertReceipt] = []
         with self._connection() as connection:
+            # Take the write lock before reading so concurrent webhooks cannot both
+            # miss the active incident and each create one.
+            connection.execute("BEGIN IMMEDIATE")
             for item in alerts:
                 alert = item.alert
                 incident_id = self._find_or_create_incident(connection, item, received)

@@ -1,4 +1,6 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from fastapi.testclient import TestClient
 
@@ -169,3 +171,19 @@ def test_health_endpoints_report_liveness_and_readiness(tmp_path):
     assert client.get("/health/live").json() == {"status": "ok"}
     assert client.get("/health/ready").json() == {"status": "ready"}
 
+
+def test_simultaneous_alerts_in_one_group_share_an_incident(tmp_path):
+    client, database = create_client(tmp_path)
+    fingerprints = ["pod-1", "pod-2", "pod-3", "pod-4"]
+    barrier = Barrier(len(fingerprints))
+
+    def fire(fingerprint: str) -> int:
+        barrier.wait(timeout=10)
+        return post_alerts(client, [alert("firing", fingerprint, fingerprint)]).status_code
+
+    with ThreadPoolExecutor(len(fingerprints)) as executor:
+        statuses = list(executor.map(fire, fingerprints))
+
+    assert statuses == [202] * len(fingerprints)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1

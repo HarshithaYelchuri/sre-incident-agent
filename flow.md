@@ -78,7 +78,7 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 3. The route's `authenticate_alertmanager` dependency in `app.py` checks the bearer token using constant-time byte comparison. Missing configuration returns `503`; invalid credentials return `401`.
 4. The route calls `AlertIngestionService.ingest()` in `ingestion.py`.
 5. The service maps each alert to its service, environment, alert name, severity, and summary. It uses `groupKey` when available; otherwise it falls back to service/environment/alert-name grouping. The grouping key is hashed before persistence.
-6. `SQLiteIncidentRepository.ingest_alerts()` in `repository.py` opens one database transaction for the full webhook.
+6. `SQLiteIncidentRepository.ingest_alerts()` in `repository.py` opens one database transaction for the full webhook and takes the write lock before reading, so simultaneous webhooks for one group share an incident.
 7. For each alert, the repository finds the active incident for that grouping key or creates a new incident episode. A resolved notification without a known prior firing is still recorded as a resolved incident rather than discarded.
 8. The alert row is inserted or updated by fingerprint. Incident state is derived from all alert rows mapped to that incident: it remains open while at least one is firing.
 9. The repository derives a lifecycle idempotency key from fingerprint, per-alert status, `startsAt`, and `endsAt`. A repeated key returns the existing incident receipt without adding another timeline or outbox row.
