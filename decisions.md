@@ -2,7 +2,7 @@
 
 Decisions are marked **Confirmed** when selected by the user, **Implemented** when present in this codebase, and **Proposed** or **Deferred** when still future work. Update this log when a material choice changes.
 
-**Last updated:** 2026-12-22
+**Last updated:** 2027-01-01
 
 ## DEC-001 - Target AWS with EKS
 
@@ -42,7 +42,7 @@ Decisions are marked **Confirmed** when selected by the user, **Implemented** wh
 - **Decision:** Store an incident timeline event and its outbox message in the same SQLite transaction.
 - **Alternatives considered:** Perform Slack/Jira calls inline in the webhook request or enqueue without durable state.
 - **Why this trade-off:** The webhook can acknowledge durable work without waiting on integrations, and a crash cannot leave an incident update committed without its work event.
-- **Consequences:** The current code records pending outbox work but does not publish it yet. The next workflow slice should add an outbox relay, SQS FIFO, bounded retries, a dead-letter queue, and database-enforced idempotency.
+- **Consequences:** A local worker publishes the outbox (DEC-015). The AWS version should use SQS FIFO with bounded retries and a dead-letter queue.
 
 ## DEC-006 - Deduplicate alert lifecycle events and group incidents
 
@@ -122,4 +122,12 @@ Decisions are marked **Confirmed** when selected by the user, **Implemented** wh
 - **Decision:** Keep webhook ingestion and its SQLite transaction independent of Slack availability. A separate, single-instance worker reads the oldest pending outbox event and posts a plain-text notification to one configured Slack channel using `chat.postMessage`.
 - **Alternatives considered:** Call Slack synchronously inside the webhook request, send from an in-process background task, or defer Slack delivery until the AWS/SQS deployment.
 - **Why this trade-off:** The existing transactional outbox gives a durable handoff and avoids making Alertmanager retries depend on Slack response time. A separate worker keeps Slack credentials out of the API process and can be exercised locally without cloud infrastructure.
-- **Consequences:** Configure `SLACK_BOT_TOKEN` and `SLACK_ALERT_CHANNEL_ID` for the worker and keep the bot in that channel. Retries use exponential backoff and Slack's `Retry-After`. A failing event holds back only later events for the same alert and is never dropped, so an outage or bad token cannot lose alerts; a permanently rejected event keeps retrying every five minutes and logging an error. Delivery is at-least-once, so a crash after a successful post but before database acknowledgement can cause a duplicate. Run one worker per SQLite database. This does not yet create channels, Jira tickets, or query telemetry.
+- **Consequences:** Configure `SLACK_BOT_TOKEN` and `SLACK_ALERT_CHANNEL_ID` for the worker and keep the bot in that channel. Retries use exponential backoff and Slack's `Retry-After`. A failing event holds back only later events for the same alert and is never dropped, so an outage or bad token cannot lose alerts; a permanently rejected event keeps retrying every five minutes and logging an error. Delivery is at-least-once, so a crash after a successful post but before database acknowledgement can cause a duplicate. Run one worker per SQLite database. This does not yet create channels or Jira tickets. DEC-016 adds investigations.
+
+## DEC-016 - Investigate new incidents in the worker, with code guarding the model
+
+- **Status:** Implemented for the local prototype
+- **Decision:** For each new incident, collect read-only Kubernetes evidence, find a runbook, and ask a local model for a draft cause. Post the result as a reply in the alert's thread. Code decides whether the evidence shows a failure and rejects drafts that cite none.
+- **Alternatives considered:** Let the model choose its own tools; build PostgreSQL, SQS and the MCP service first; use embeddings and a vector store for runbooks.
+- **Why this trade-off:** In a trial, llama3.2 and qwen2.5:1.5b both named the cause when the evidence showed one, and both invented a cause for a healthy service, so a prompt alone is not enough. Keyword matching is explainable and sufficient for a handful of runbooks; embeddings are worth adding when there are many.
+- **Consequences:** Failure detection uses word patterns, so an unusual failure message can mean no draft; the evidence is still shown. Read-only access is enforced only by the commands the code runs, so give the kubectl context a read-only role before using a shared cluster. Redaction covers common secret formats, not all. Drafts took about 20 to 40 seconds on a laptop CPU.

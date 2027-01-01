@@ -23,6 +23,8 @@ class NormalizedAlert:
     alertname: str
     severity: str
     summary: str
+    namespace: str | None = None
+    pod: str | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,15 @@ class PendingOutboxEvent:
     payload: dict[str, Any]
     attempt_count: int
     next_attempt_at: datetime | None
+
+
+@dataclass(frozen=True)
+class PendingInvestigation:
+    incident_id: str
+    event: dict[str, Any]
+    report: str | None
+    attempt_count: int
+    thread_ts: str | None
 
 
 class SQLiteIncidentRepository:
@@ -113,10 +124,20 @@ class SQLiteIncidentRepository:
                     created_at TEXT NOT NULL,
                     published_at TEXT,
                     attempt_count INTEGER NOT NULL DEFAULT 0,
-                    next_attempt_at TEXT
+                    next_attempt_at TEXT,
+                    slack_ts TEXT
                 );
                 CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (created_at)
                     WHERE published_at IS NULL;
+
+                CREATE TABLE IF NOT EXISTS investigations (
+                    incident_id TEXT PRIMARY KEY REFERENCES incidents(id),
+                    outbox_id TEXT NOT NULL REFERENCES outbox(id),
+                    report TEXT,
+                    published_at TEXT,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    next_attempt_at TEXT
+                );
                 """
             )
             outbox_columns = {
@@ -129,6 +150,8 @@ class SQLiteIncidentRepository:
                 )
             if "next_attempt_at" not in outbox_columns:
                 connection.execute("ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT")
+            if "slack_ts" not in outbox_columns:
+                connection.execute("ALTER TABLE outbox ADD COLUMN slack_ts TEXT")
 
     def healthcheck(self) -> None:
         with self._connection() as connection:
@@ -190,15 +213,17 @@ class SQLiteIncidentRepository:
             next_attempt_at=next_attempt_at,
         )
 
-    def mark_outbox_published(self, outbox_id: str, published_at: datetime) -> None:
+    def mark_outbox_published(
+        self, outbox_id: str, published_at: datetime, slack_ts: str | None = None
+    ) -> None:
         with self._connection() as connection:
             result = connection.execute(
                 """
                 UPDATE outbox
-                SET published_at = ?, next_attempt_at = NULL
+                SET published_at = ?, next_attempt_at = NULL, slack_ts = ?
                 WHERE id = ? AND published_at IS NULL
                 """,
-                (published_at.astimezone(UTC).isoformat(), outbox_id),
+                (self._timestamp(published_at), slack_ts, outbox_id),
             )
             if result.rowcount != 1:
                 raise RuntimeError(f"Pending outbox event {outbox_id} was not found")
@@ -235,6 +260,56 @@ class SQLiteIncidentRepository:
                   AND (next_attempt_at IS NULL OR next_attempt_at < :until)
                 """,
                 {"until": paused_until},
+            )
+
+    def get_due_investigation(self, due_at: datetime) -> PendingInvestigation | None:
+        """Return the oldest unfinished investigation whose alert is already in Slack."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT investigations.incident_id, investigations.report,
+                       investigations.attempt_count, outbox.payload, outbox.slack_ts
+                FROM investigations
+                JOIN outbox ON outbox.id = investigations.outbox_id
+                WHERE investigations.published_at IS NULL
+                  AND outbox.published_at IS NOT NULL
+                  AND (
+                    investigations.next_attempt_at IS NULL
+                    OR investigations.next_attempt_at <= ?
+                  )
+                ORDER BY investigations.rowid
+                LIMIT 1
+                """,
+                (self._timestamp(due_at),),
+            ).fetchone()
+        if row is None:
+            return None
+        return PendingInvestigation(
+            incident_id=row["incident_id"],
+            event=json.loads(row["payload"]),
+            report=row["report"],
+            attempt_count=row["attempt_count"],
+            thread_ts=row["slack_ts"],
+        )
+
+    def save_investigation_report(self, incident_id: str, report: str) -> None:
+        self._update_investigation("report = ?", report, incident_id)
+
+    def mark_investigation_published(self, incident_id: str, published_at: datetime) -> None:
+        self._update_investigation("published_at = ?", self._timestamp(published_at), incident_id)
+
+    def schedule_investigation_retry(self, incident_id: str, next_attempt_at: datetime) -> None:
+        self._update_investigation(
+            "attempt_count = attempt_count + 1, next_attempt_at = ?",
+            self._timestamp(next_attempt_at),
+            incident_id,
+        )
+
+    def _update_investigation(self, assignment: str, value: str, incident_id: str) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                f"UPDATE investigations SET {assignment} WHERE incident_id = ?",
+                (value, incident_id),
             )
 
     def ingest_alerts(
@@ -345,21 +420,31 @@ class SQLiteIncidentRepository:
                     "starts_at": self._timestamp(alert.starts_at),
                     "ends_at": self._timestamp(alert.ends_at) if alert.ends_at else None,
                     "summary": item.summary,
+                    "namespace": item.namespace,
+                    "pod": item.pod,
                     "received_at": received,
                 }
+                outbox_id = str(uuid.uuid4())
                 connection.execute(
                     """
                     INSERT INTO outbox (id, event_id, incident_id, payload, created_at)
                     VALUES (?, ?, ?, ?, ?)
                     """,
                     (
-                        str(uuid.uuid4()),
+                        outbox_id,
                         event_id,
                         incident_id,
                         json.dumps(payload, separators=(",", ":"), sort_keys=True),
                         received,
                     ),
                 )
+                if alert.status == "firing":
+                    # The primary key keeps this to one investigation per incident.
+                    connection.execute(
+                        "INSERT OR IGNORE INTO investigations (incident_id, outbox_id) "
+                        "VALUES (?, ?)",
+                        (incident_id, outbox_id),
+                    )
 
                 receipts.append(
                     AlertReceipt(

@@ -26,19 +26,26 @@ class SlackPublisher:
         self.bot_token = bot_token
         self.channel_id = channel_id
 
-    async def publish(self, event: dict[str, Any]) -> None:
+    async def publish(self, event: dict[str, Any]) -> str | None:
+        return await self.post(format_alert_message(event))
+
+    async def post(self, text: str, thread_ts: str | None = None) -> str | None:
+        """Post plain text and return the Slack message timestamp."""
+        message = {
+            "channel": self.channel_id,
+            "text": _escape(text),
+            "mrkdwn": False,
+            "parse": "none",
+            "unfurl_links": False,
+            "unfurl_media": False,
+        }
+        if thread_ts:
+            message["thread_ts"] = thread_ts
         try:
             response = await self.client.post(
                 SLACK_POST_MESSAGE_URL,
                 headers={"Authorization": f"Bearer {self.bot_token}"},
-                json={
-                    "channel": self.channel_id,
-                    "text": format_alert_message(event),
-                    "mrkdwn": False,
-                    "parse": "none",
-                    "unfurl_links": False,
-                    "unfurl_media": False,
-                },
+                json=message,
             )
         except httpx.HTTPError as error:
             raise SlackDeliveryError("Slack request failed") from error
@@ -59,6 +66,7 @@ class SlackPublisher:
             if error_code == "ratelimited":
                 raise SlackRateLimitedError(_retry_after(response))
             raise SlackDeliveryError(f"Slack rejected the message: {error_code}")
+        return result.get("ts")
 
 
 def format_alert_message(event: dict[str, Any]) -> str:
@@ -76,6 +84,11 @@ def format_alert_message(event: dict[str, Any]) -> str:
         f"Incident ID: {_single_line(event['incident_id'], 64)}",
     ]
     return "\n".join(lines)
+
+
+def _escape(text: str) -> str:
+    """Stop alert or log text such as <!channel> from acting as a Slack mention."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _single_line(value: Any, limit: int) -> str:

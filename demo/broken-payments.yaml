@@ -1,0 +1,28 @@
+# A service that really fails: it cannot reach its database, so it crash loops.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+  namespace: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: payments}
+  template:
+    metadata:
+      labels: {app: payments}
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.37
+          command: [sh, -c]
+          args:
+            - |
+              echo "starting payments"
+              echo "using postgres://payments:demo-password@payments-db:5432/shop"
+              nc payments-db 5432 || { echo "FATAL: cannot connect to payments-db:5432"; exit 1; }
