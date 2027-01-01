@@ -86,6 +86,22 @@ def test_evidence_describes_the_failing_service_only(monkeypatch):
     assert {command[0] for command in commands} == {"get", "logs"}
 
 
+def test_current_logs_are_used_when_the_crashed_container_is_gone(monkeypatch):
+    async def run(self, *arguments):
+        if arguments[0] == "logs":
+            if "--previous" in arguments:
+                return "unable to retrieve container logs for containerd://be06a101"
+            return "FATAL: cannot connect to payments-db:5432\n"
+        pods = [pod("payments-1", ready=False, restartCount=2)] if arguments[1] == "pods" else []
+        return json.dumps({"items": pods})
+
+    monkeypatch.setattr(KubernetesEvidence, "_kubectl", run)
+
+    facts = asyncio.run(KubernetesEvidence("test").collect("shop", "payments"))
+
+    assert facts[-1] == "Log from payments-1: FATAL: cannot connect to payments-db:5432"
+
+
 @pytest.mark.parametrize("namespace", [None, "", "--kubeconfig=evil", "shop;rm", "Shop", "a b"])
 def test_invalid_namespace_never_reaches_kubectl(monkeypatch, namespace):
     commands = fake_kubectl(monkeypatch, {})

@@ -76,17 +76,22 @@ class KubernetesEvidence:
         self, namespace: str, pod: str, container: str, previous: bool
     ) -> list[str]:
         command = ("logs", pod, f"--namespace={namespace}", f"--container={container}", "--tail=50")
-        try:
+        for options in (["--previous"], []) if previous else ([],):
             try:
-                output = await self._kubectl(*command, *(["--previous"] if previous else []))
+                output = await self._kubectl(*command, *options)
             except EvidenceError:
-                if not previous:
-                    raise
-                output = await self._kubectl(*command)
-        except EvidenceError:
-            return [f"Logs are not available for {pod}"]
-        lines = list(dict.fromkeys(line.strip() for line in output.splitlines() if line.strip()))
-        return [f"Log from {pod}: {line}" for line in lines[-MAX_LOG_LINES:]]
+                continue
+            # kubectl reports success with this text when the crashed container is already gone.
+            lines = list(
+                dict.fromkeys(
+                    line.strip()
+                    for line in output.splitlines()
+                    if line.strip() and not line.startswith("unable to retrieve container logs")
+                )
+            )
+            if lines:
+                return [f"Log from {pod}: {line}" for line in lines[-MAX_LOG_LINES:]]
+        return [f"Logs are not available for {pod}"]
 
     async def _kubectl(self, *arguments: str) -> str:
         try:
