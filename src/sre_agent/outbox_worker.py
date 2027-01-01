@@ -23,20 +23,16 @@ async def dispatch_once(
     now: datetime | None = None,
 ) -> bool:
     current_time = now or datetime.now(UTC)
-    event = repository.get_oldest_pending_outbox()
-    if event is None or (
-        event.next_attempt_at is not None and event.next_attempt_at > current_time
-    ):
+    event = repository.get_oldest_pending_outbox(due_at=current_time)
+    if event is None:
         return False
 
     try:
         await publisher.publish(event.payload)
     except SlackRateLimitedError as error:
-        attempt = _schedule_retry(
-            repository,
-            event,
-            current_time + timedelta(seconds=error.retry_after_seconds),
-        )
+        retry_at = current_time + timedelta(seconds=error.retry_after_seconds)
+        attempt = _schedule_retry(repository, event, retry_at)
+        repository.pause_pending_outbox(retry_at)
         logger.warning(
             "Slack rate-limited outbox event %s; retry attempt %s after %.1f seconds",
             event.id,

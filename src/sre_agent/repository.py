@@ -133,16 +133,43 @@ class SQLiteIncidentRepository:
         with self._connection() as connection:
             connection.execute("SELECT 1").fetchone()
 
-    def get_oldest_pending_outbox(self) -> PendingOutboxEvent | None:
+    def get_oldest_pending_outbox(
+        self, due_at: datetime | None = None
+    ) -> PendingOutboxEvent | None:
+        """Return the oldest pending event, or with due_at the oldest one ready to send.
+
+        A ready event has no retry delay left and no earlier pending event for the
+        same alert, so a resolved message never overtakes its firing message.
+        """
+        due = self._timestamp(due_at) if due_at else None
         with self._connection() as connection:
             row = connection.execute(
                 """
-                SELECT id, payload, attempt_count, next_attempt_at
-                FROM outbox
-                WHERE published_at IS NULL
-                ORDER BY rowid
+                SELECT pending.id, pending.payload, pending.attempt_count,
+                       pending.next_attempt_at
+                FROM outbox AS pending
+                WHERE pending.published_at IS NULL
+                  AND (
+                    :due IS NULL
+                    OR (
+                        (pending.next_attempt_at IS NULL OR pending.next_attempt_at <= :due)
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM outbox AS earlier
+                            JOIN timeline_events AS earlier_event
+                                ON earlier_event.id = earlier.event_id
+                            JOIN timeline_events AS pending_event
+                                ON pending_event.id = pending.event_id
+                            WHERE earlier.published_at IS NULL
+                              AND earlier.rowid < pending.rowid
+                              AND earlier_event.fingerprint = pending_event.fingerprint
+                        )
+                    )
+                  )
+                ORDER BY pending.rowid
                 LIMIT 1
-                """
+                """,
+                {"due": due},
             ).fetchone()
         if row is None:
             return None
@@ -195,6 +222,19 @@ class SQLiteIncidentRepository:
             return connection.execute(
                 "SELECT attempt_count FROM outbox WHERE id = ?", (outbox_id,)
             ).fetchone()["attempt_count"]
+
+    def pause_pending_outbox(self, until: datetime) -> None:
+        paused_until = self._timestamp(until)
+        with self._connection() as connection:
+            connection.execute(
+                """
+                UPDATE outbox
+                SET next_attempt_at = :until
+                WHERE published_at IS NULL
+                  AND (next_attempt_at IS NULL OR next_attempt_at < :until)
+                """,
+                {"until": paused_until},
+            )
 
     def ingest_alerts(
         self, alerts: list[NormalizedAlert], received_at: datetime

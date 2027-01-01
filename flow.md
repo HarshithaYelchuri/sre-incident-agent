@@ -67,8 +67,8 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 
 1. In a separate process, run `python -m sre_agent.outbox_worker` with the same `SRE_AGENT_DB_PATH` as the API.
 2. `Settings.from_env()` reads `SLACK_BOT_TOKEN` and `SLACK_ALERT_CHANNEL_ID`. The worker exits with a clear error if either is missing.
-3. The worker opens the SQLite repository and a bounded-timeout HTTP client. It polls the oldest pending outbox event and sends it using Slack `chat.postMessage`.
-4. A successful response with `ok: true` marks the event published. Slack errors leave it pending, increment its attempt count, and schedule a retry with exponential backoff; rate limits use the `Retry-After` header.
+3. The worker opens the SQLite repository and a bounded-timeout HTTP client. It polls the oldest pending outbox event that is ready to send and sends it using Slack `chat.postMessage`.
+4. A successful response with `ok: true` marks the event published. Slack errors leave it pending, increment its attempt count, and schedule a retry with exponential backoff; rate limits use the `Retry-After` header and pause every pending event.
 5. Delivery is at-least-once. A crash after Slack accepts a post but before SQLite records it can cause a repeat after restart. Run one worker per SQLite database.
 
 ## 4. Firing/resolved webhook execution order
@@ -86,7 +86,7 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 11. The repository returns alert receipts. `app.py` serializes them into the `202` response.
 12. If database work fails, the transaction rolls back and the request does not return a success response.
 13. The separate worker reads the committed outbox row and formats a plain-text alert summary. `slack_publisher.py` posts it to the configured channel with `mrkdwn` disabled to avoid interpreting alert content as Slack formatting.
-14. On a successful Slack API response (`ok: true`), the worker marks the row published. On delivery errors it records retry timing; the oldest event is retried before later events so firing/resolved notifications remain ordered.
+14. On a successful Slack API response (`ok: true`), the worker marks the row published. On delivery errors it records retry timing and moves on to other alerts. Later events for the same alert wait for the failed one, so its firing/resolved notifications remain ordered.
 
 ## 5. Separate Slack assistant execution flow
 
