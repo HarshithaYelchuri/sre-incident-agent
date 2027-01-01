@@ -19,15 +19,17 @@ from sre_agent.slack_publisher import (
 )
 
 
-def create_pending_event(repository, fingerprint="payments-high-error-rate"):
+def create_pending_event(
+    repository, fingerprint="payments-high-error-rate", status="firing", group_key="test-group"
+):
     payload = AlertmanagerWebhook.model_validate(
         {
             "version": "4",
-            "status": "firing",
-            "groupKey": "test-group",
+            "status": status,
+            "groupKey": group_key,
             "alerts": [
                 {
-                    "status": "firing",
+                    "status": status,
                     "labels": {
                         "alertname": "HighErrorRate",
                         "service": "payments",
@@ -270,3 +272,69 @@ def test_settings_load_slack_configuration(monkeypatch):
 
     assert settings.slack_bot_token == "xoxb-test"
     assert settings.slack_alert_channel_id == "C0123456789"
+
+
+class RejectingPublisher:
+    def __init__(self, rejected_fingerprint, error):
+        self.rejected_fingerprint = rejected_fingerprint
+        self.error = error
+        self.delivered = []
+
+    async def publish(self, event):
+        if event["fingerprint"] == self.rejected_fingerprint:
+            raise self.error
+        self.delivered.append((event["fingerprint"], event["status"]))
+
+
+def dispatch_repeatedly(repository, publisher, now, times):
+    async def run():
+        for _ in range(times):
+            await dispatch_once(repository, publisher, now)
+
+    asyncio.run(run())
+
+
+def test_rejected_alert_does_not_block_other_alerts(tmp_path):
+    repository = SQLiteIncidentRepository(str(tmp_path / "events.db"))
+    create_pending_event(repository, "rejected")
+    create_pending_event(repository, "same-incident")
+    create_pending_event(repository, "other-incident", group_key="other-group")
+    publisher = RejectingPublisher("rejected", SlackDeliveryError("rejected"))
+
+    dispatch_repeatedly(repository, publisher, datetime.now(UTC), times=4)
+
+    assert publisher.delivered == [("same-incident", "firing"), ("other-incident", "firing")]
+
+
+def test_resolved_message_waits_for_the_firing_message_of_the_same_alert(tmp_path):
+    repository = SQLiteIncidentRepository(str(tmp_path / "events.db"))
+    create_pending_event(repository, "flaky")
+    create_pending_event(repository, "flaky", status="resolved")
+    now = datetime.now(UTC)
+    publisher = RejectingPublisher("flaky", SlackDeliveryError("unavailable"))
+
+    dispatch_repeatedly(repository, publisher, now, times=2)
+    publisher.rejected_fingerprint = None
+    dispatch_repeatedly(repository, publisher, now, times=2)
+    delivered_before_retry_is_due = list(publisher.delivered)
+    dispatch_repeatedly(repository, publisher, now + timedelta(seconds=5), times=2)
+
+    assert delivered_before_retry_is_due == []
+    assert publisher.delivered == [("flaky", "firing"), ("flaky", "resolved")]
+
+
+def test_rate_limit_pauses_every_pending_alert(tmp_path):
+    repository = SQLiteIncidentRepository(str(tmp_path / "events.db"))
+    create_pending_event(repository, "limited")
+    create_pending_event(repository, "other-incident", group_key="other-group")
+    now = datetime.now(UTC)
+    publisher = RejectingPublisher("limited", SlackRateLimitedError(17))
+
+    dispatch_repeatedly(repository, publisher, now, times=1)
+    dispatch_repeatedly(repository, publisher, now + timedelta(seconds=16), times=2)
+    delivered_while_limited = list(publisher.delivered)
+    publisher.rejected_fingerprint = None
+    dispatch_repeatedly(repository, publisher, now + timedelta(seconds=17), times=2)
+
+    assert delivered_while_limited == []
+    assert publisher.delivered == [("limited", "firing"), ("other-incident", "firing")]

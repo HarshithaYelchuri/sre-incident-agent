@@ -67,8 +67,8 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 
 1. In a separate process, run `python -m sre_agent.outbox_worker` with the same `SRE_AGENT_DB_PATH` as the API.
 2. `Settings.from_env()` reads `SLACK_BOT_TOKEN` and `SLACK_ALERT_CHANNEL_ID`. The worker exits with a clear error if either is missing.
-3. The worker opens the SQLite repository and a bounded-timeout HTTP client. It polls the oldest pending outbox event and sends it using Slack `chat.postMessage`.
-4. A successful response with `ok: true` marks the event published. Slack errors leave it pending, increment its attempt count, and schedule a retry with exponential backoff; rate limits use the `Retry-After` header.
+3. The worker opens the SQLite repository and a bounded-timeout HTTP client. It polls the oldest pending outbox event that is ready to send and sends it using Slack `chat.postMessage`.
+4. A successful response with `ok: true` marks the event published. Slack errors leave it pending, increment its attempt count, and schedule a retry with exponential backoff; rate limits use the `Retry-After` header and pause every pending event.
 5. Delivery is at-least-once. A crash after Slack accepts a post but before SQLite records it can cause a repeat after restart. Run one worker per SQLite database.
 
 ## 4. Firing/resolved webhook execution order
@@ -78,15 +78,15 @@ The outbox worker posts firing/resolved notifications to one configured Slack ch
 3. The route's `authenticate_alertmanager` dependency in `app.py` checks the bearer token using constant-time byte comparison. Missing configuration returns `503`; invalid credentials return `401`.
 4. The route calls `AlertIngestionService.ingest()` in `ingestion.py`.
 5. The service maps each alert to its service, environment, alert name, severity, and summary. It uses `groupKey` when available; otherwise it falls back to service/environment/alert-name grouping. The grouping key is hashed before persistence.
-6. `SQLiteIncidentRepository.ingest_alerts()` in `repository.py` opens one database transaction for the full webhook.
+6. `SQLiteIncidentRepository.ingest_alerts()` in `repository.py` opens one database transaction for the full webhook and takes the write lock before reading, so simultaneous webhooks for one group share an incident.
 7. For each alert, the repository finds the active incident for that grouping key or creates a new incident episode. A resolved notification without a known prior firing is still recorded as a resolved incident rather than discarded.
 8. The alert row is inserted or updated by fingerprint. Incident state is derived from all alert rows mapped to that incident: it remains open while at least one is firing.
-9. The repository derives a lifecycle idempotency key from fingerprint, per-alert status, `startsAt`, and `endsAt`. A repeated key returns the existing incident receipt without adding another timeline or outbox row.
+9. The repository derives a lifecycle idempotency key from fingerprint, per-alert status, `startsAt`, and `endsAt`. This check runs first: a repeated key returns the existing incident receipt without changing incident or alert state, so a late repeat cannot reopen a resolved incident.
 10. For a new lifecycle event, the repository inserts a timeline event and a JSON outbox payload. Both commits atomically with the incident/alert updates.
 11. The repository returns alert receipts. `app.py` serializes them into the `202` response.
 12. If database work fails, the transaction rolls back and the request does not return a success response.
 13. The separate worker reads the committed outbox row and formats a plain-text alert summary. `slack_publisher.py` posts it to the configured channel with `mrkdwn` disabled to avoid interpreting alert content as Slack formatting.
-14. On a successful Slack API response (`ok: true`), the worker marks the row published. On delivery errors it records retry timing; the oldest event is retried before later events so firing/resolved notifications remain ordered.
+14. On a successful Slack API response (`ok: true`), the worker marks the row published. On delivery errors it records retry timing and moves on to other alerts. Later events for the same alert wait for the failed one, so its firing/resolved notifications remain ordered.
 
 ## 5. Separate Slack assistant execution flow
 

@@ -78,7 +78,10 @@ _INCIDENT_REQUEST_PREFIX_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_INSTRUCTION_PATTERN = re.compile(
-    r"\s+(?:don['\u2019]t|do not|please|output only|format as)\b.*$",
+    r"(?:^|[.!?;|\n])\s*(?:please\s+)?"
+    r"(?:(?:don['\u2019]t|do not)\s+"
+    r"(?:ask\s+(?:\w+\s+){0,2}(?:follow|questions?)|infer|invent|guess|paraphrase)"
+    r"|output only|format as)\b.*$",
     re.IGNORECASE | re.DOTALL,
 )
 
